@@ -1,0 +1,11 @@
+{
+  "appId": "com.soccermanager.app",
+  "appName": "Soccer Manager",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#0d1117"
+  }
+}
