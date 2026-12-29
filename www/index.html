@@ -6913,20 +6913,68 @@ const BM_APP = ((DATA, ENG) => {
     return `SoccerManager_${clean}_T${state.season}.json`;
   }
 
+  function isCapacitorNative() {
+    return !!(window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform());
+  }
+
+  async function copyTextToClipboard(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (e) {}
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return !!ok;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  async function copySaveText() {
+    if (!state) return;
+    state.savedAt = new Date().toISOString();
+    const jsonStr = JSON.stringify(state);
+    const ok = await copyTextToClipboard(jsonStr);
+    if (ok) {
+      dirtySinceExport = false;
+      render();
+      showToast('Backup copiado! Cole em um bloco de notas ou mensagem para guardar.');
+    } else {
+      modal = { type: 'pendrive', showCopyBox: true, exportText: jsonStr };
+      render();
+      showToast('Selecione e copie o texto do backup abaixo.');
+    }
+  }
+
   function downloadJsonFallback(jsonStr, filename) {
     const blob = new Blob([jsonStr], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
+    a.rel = 'noopener';
+    a.style.display = 'none';
     document.body.appendChild(a);
     a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    setTimeout(() => {
+      try { a.remove(); } catch (e) {}
+      try { URL.revokeObjectURL(url); } catch (e) {}
+    }, 60000);
     dirtySinceExport = false;
     pendriveFileName = filename;
     render();
-    showToast(`Save baixado (${filename}). Salve na pasta do seu pendrive!`);
+    showToast(`Save baixado (${filename})!`);
   }
 
   async function saveToPendrive(forceSaveAs) {
@@ -6935,7 +6983,38 @@ const BM_APP = ((DATA, ENG) => {
     const jsonStr = JSON.stringify(state);
     const suggested = getSuggestedSaveName();
 
-    if (typeof window.showSaveFilePicker === 'function') {
+    // 1. Capacitor Android/iOS nativo (se @capacitor/filesystem + @capacitor/share estiverem instalados)
+    const capPlugins = window.Capacitor && window.Capacitor.Plugins;
+    if (isCapacitorNative() && capPlugins && capPlugins.Filesystem) {
+      try {
+        const dir = capPlugins.Share ? 'CACHE' : 'DOCUMENTS';
+        await capPlugins.Filesystem.writeFile({
+          path: suggested,
+          data: jsonStr,
+          directory: dir,
+          encoding: 'utf8'
+        });
+        if (capPlugins.Share) {
+          const uriRes = await capPlugins.Filesystem.getUri({ path: suggested, directory: dir });
+          await capPlugins.Share.share({
+            title: suggested,
+            text: 'Save Soccer Manager',
+            url: uriRes.uri,
+            dialogTitle: 'Salvar ou compartilhar save (.json)'
+          });
+        }
+        dirtySinceExport = false;
+        pendriveFileName = suggested;
+        render();
+        showToast(capPlugins.Share ? `Save pronto (${suggested})!` : `Salvo em Documentos/${suggested}`);
+        return;
+      } catch (err) {
+        if (err && /cancel/i.test(String(err.message || err))) return;
+      }
+    }
+
+    // 2. Desktop Chrome/Edge File System Access API
+    if (!isCapacitorNative() && typeof window.showSaveFilePicker === 'function') {
       try {
         if (!pendriveFileHandle || forceSaveAs) {
           pendriveFileHandle = await window.showSaveFilePicker({
@@ -6955,6 +7034,37 @@ const BM_APP = ((DATA, ENG) => {
         if (err && err.name === 'AbortError') return;
       }
     }
+
+    // 3. Celular (Android Chrome / iOS Safari): Web Share API com arquivo .json (permite Salvar em Arquivos/Drive)
+    if (forceSaveAs && typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof File === 'function') {
+      try {
+        const file = new File([jsonStr], suggested, { type: 'application/json' });
+        if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+          await navigator.share({ title: suggested, files: [file] });
+          dirtySinceExport = false;
+          pendriveFileName = suggested;
+          render();
+          showToast(`Save compartilhado (${suggested})!`);
+          return;
+        }
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+    }
+
+    // 4. App Android Capacitor sem plugin Filesystem instalado (WebView bloqueia download blob:)
+    if (isCapacitorNative()) {
+      const copied = await copyTextToClipboard(jsonStr);
+      modal = { type: 'pendrive', showCopyBox: true, exportText: jsonStr };
+      dirtySinceExport = false;
+      render();
+      showToast(copied
+        ? 'Backup copiado para a área de transferência! Cole em Notas/WhatsApp ou atualize o APK.'
+        : 'Use o campo abaixo para copiar o texto do seu save.');
+      return;
+    }
+
+    // 5. Fallback padrão de download em navegador
     downloadJsonFallback(jsonStr, suggested);
   }
 
@@ -9244,30 +9354,42 @@ const BM_APP = ((DATA, ENG) => {
         <div class="modal-backdrop" data-action="closeModalBackdrop">
           <div class="modal-box">
             <div class="modal-head">
-              <span>💾 Save Portable para Pendrive</span>
+              <span>💾 Salvar &amp; Backup da Carreira</span>
               <button class="btn btn-sm btn-ghost-light" data-action="closeModal">✕</button>
             </div>
             <div class="modal-body">
-              <p style="margin-top:0">Este jogo roda <strong>100% offline</strong> diretamente do seu pendrive. Para levar sua carreira para qualquer computador:</p>
-              <ol style="padding-left:18px;margin:8px 0">
-                <li>Copie o arquivo <code>soccer-manager.html</code> para uma pasta no seu pendrive.</li>
-                <li>Ao salvar, grave o arquivo <code>.json</code> na <strong>mesma pasta do pendrive</strong>.</li>
-                <li>No Chrome/Edge, depois de vincular o arquivo uma vez, o botão <strong>Salvar no Pendrive</strong> sobrescreve direto com 1 clique! Em outros navegadores, basta baixar e substituir o <code>.json</code>.</li>
-              </ol>
+              <p style="margin-top:0">Este jogo roda <strong>100% offline</strong>. Você pode exportar o save em arquivo <code>.json</code> ou copiar o backup em texto:</p>
               <div class="info-strip" style="margin-top:10px">
                 <div>
                   <div style="font-weight:700">Status do Save:</div>
                   <div class="muted" style="font-size:12px">
-                    ${pendriveFileName ? `Arquivo: <strong>${esc(pendriveFileName)}</strong>` : 'Nenhum arquivo de pendrive vinculado ainda'} •
+                    ${pendriveFileName ? `Arquivo: <strong>${esc(pendriveFileName)}</strong>` : 'Salvo localmente no aparelho'} •
                     ${dirtySinceExport ? '<span class="text-warn">Alterações pendentes</span>' : '<span class="text-ok">Sincronizado ✓</span>'}
                   </div>
                 </div>
               </div>
-              <div class="flex-gap mt-8">
-                <button class="btn btn-play" data-action="savePendriveNow">💾 Salvar no Pendrive</button>
+              <div class="flex-gap mt-8" style="flex-wrap:wrap">
+                <button class="btn btn-play" data-action="savePendriveNow">💾 Salvar</button>
                 <button class="btn" data-action="savePendriveAs">📝 Salvar Como (.json)</button>
                 <button class="btn btn-primary" data-action="loadPendrive">📂 Carregar Save (.json)</button>
+                <button class="btn" data-action="copySaveText">📋 Copiar Backup</button>
+                <button class="btn" data-action="toggleRestoreText">📥 Colar Backup</button>
               </div>
+              ${modal.showCopyBox ? `
+                <div class="mt-8">
+                  <label class="field-label">Texto do Backup (selecione e copie):</label>
+                  <textarea id="bm-export-text" readonly style="width:100%;height:84px;font-size:11px;padding:6px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text)">${esc(modal.exportText || '')}</textarea>
+                </div>
+              ` : ''}
+              ${modal.showRestoreBox ? `
+                <div class="mt-8">
+                  <label class="field-label">Cole aqui o texto do backup (.json):</label>
+                  <textarea id="bm-restore-text" placeholder="Cole o conteúdo JSON do save aqui..." style="width:100%;height:84px;font-size:11px;padding:6px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);color:var(--text)"></textarea>
+                  <div class="mt-8">
+                    <button class="btn btn-primary btn-sm" data-action="applyRestoreText">✓ Restaurar Carreira</button>
+                  </div>
+                </div>
+              ` : ''}
             </div>
             <div class="modal-foot">
               <button class="btn" data-action="closeModal">Fechar</button>
@@ -10668,6 +10790,23 @@ const BM_APP = ((DATA, ENG) => {
         case 'savePendriveAs':
           saveToPendrive(true);
           break;
+        case 'copySaveText':
+          copySaveText();
+          break;
+        case 'toggleRestoreText':
+          modal = { type: 'pendrive', showRestoreBox: !(modal && modal.showRestoreBox) };
+          render();
+          break;
+        case 'applyRestoreText': {
+          const ta = document.getElementById('bm-restore-text');
+          const raw = ta ? ta.value.trim() : '';
+          if (!raw) {
+            showToast('Cole o texto JSON do backup antes de restaurar.');
+            break;
+          }
+          applyLoadedJson(raw, 'backup-texto.json');
+          break;
+        }
         case 'closeModal':
         case 'closeModalBackdrop':
           modal = null;
